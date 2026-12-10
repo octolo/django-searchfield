@@ -65,15 +65,15 @@ These rules must always be followed.
 
 ## Project Overview (INFORMATIONAL)
 
-**Django SearchField** is a Django library that provides a field type for automatically generating concatenated values by combining multiple model fields.
+**Django SearchField** stores a normalized composite of source paths for ordinary ORM lookups. It is not a database full-text engine.
 
 ### Core Functionality
 
-1. **SearchField**: A Django CharField that combines multiple source fields into a concatenated search-indexed value
-2. **Automatic generation**: Values are generated automatically before saving
-3. **Duplicate removal**: Duplicate values from source fields are removed before concatenation
-4. **Type formatting**: Automatically formats dates, numbers, booleans
-5. **Decorator support**: Use `@add_searchfield()` to automatically add multiple SearchField fields
+1. **SearchField**: A Django `TextField` that stores normalized tokens from source paths
+2. **Generation**: `pre_save()` runs for `save()`, `bulk_create()`, and `update_or_create()`. It does not run for `QuerySet.update()`, `bulk_update()`, or a `save(update_fields=...)` that omits the field. Related objects are not followed.
+3. **Duplicate removal**: Duplicate rendered source fragments are removed before concatenation
+4. **Normalization**: NFKD, case folding, and Unicode category boundaries. Combining marks stay. Booleans store `1` and `0`. There is no legacy mode.
+5. **Decorator support**: Use `@add_searchfield()` to add fields that use the default unicode policy
 
 ### Available Components
 
@@ -98,7 +98,14 @@ django-searchfield/
 ├── src/searchfield/          # Main package
 │   ├── __init__.py         # Package exports
 │   ├── fields.py           # SearchField class
-│   └── decorators.py       # add_searchfield decorator
+│   ├── normalize.py        # Normalization
+│   ├── paths.py            # Dotted path resolution
+│   ├── lookups.py          # word_prefix and substring
+│   ├── rebuild.py          # Explicit rebuild helpers
+│   ├── apps.py             # AppConfig for searchfield_rebuild
+│   ├── management/commands/searchfield_rebuild.py
+│   ├── decorators.py       # add_searchfield decorator
+│   └── errors.py           # Configuration and resolution errors
 ├── tests/                   # Test suite
 ├── docs/                    # Documentation
 ├── manage.py                # Django management script
@@ -109,6 +116,7 @@ django-searchfield/
 ### Key Directories
 
 - `src/searchfield/fields.py`: SearchField class
+- `src/searchfield/normalize.py`: normalization policies
 - `src/searchfield/decorators.py`: add_searchfield decorator
 - `tests/`: All tests using pytest
 
@@ -192,11 +200,12 @@ SearchField is read-only, not unique by default (allows homonyms):
 ```python
 from searchfield import SearchField
 
+
 class MyModel(models.Model):
     name = models.CharField(max_length=100)
     code = models.IntegerField()
     date = models.DateField()
-    
+
     search_field = SearchField(
         source_fields=["name", "code", "date"],
         max_length=200,
@@ -211,9 +220,9 @@ class MyModel(models.Model):
 
 ### Value Generation
 
-- Values are generated in `pre_save()` method
+- Values are generated in `pre_save()` when the write includes the field
 - Duplicates from source fields are removed before concatenation
-- Source fields are properly formatted (dates, numbers, etc.)
+- Booleans format as `1` and `0`
 
 ---
 
@@ -225,6 +234,7 @@ The decorator automatically adds SearchField instances to models:
 
 ```python
 from searchfield import add_searchfield
+
 
 @add_searchfield(search_field=["title", "id"], slug=["title", "category"])
 class Article(models.Model):
@@ -319,7 +329,7 @@ Before producing output, ensure:
 - [ ] Imports follow Qualitybase rules
 - [ ] Public APIs are typed and documented
 - [ ] SearchField is read-only; unique=False by default (homonyms allowed)
-- [ ] Values are generated in pre_save()
+- [ ] Values are generated in pre_save() when the write includes the field
 - [ ] Duplicates from source fields are removed before concatenation
 - [ ] Decorator adds fields correctly using add_to_class()
 - [ ] No secrets or credentials hardcoded

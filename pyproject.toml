@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "django-searchfield"
-version = "0.1.1"
-description = "Django field that combines multiple fields into a search-indexed concatenated value"
+version = "0.2.0"
+description = "Django field that stores normalized composite text for ordinary ORM lookups"
 readme = "README.md"
 authors = [{ name = "Octolo", email = "dev@octolo.tech" }]
 license = "MIT"
@@ -17,7 +17,7 @@ keywords = [
     "search-field",
     "composite-field",
     "concatenate-fields",
-    "full-text-search",
+    "normalized-search",
     "django-orm",
     "python",
 ]
@@ -26,6 +26,8 @@ classifiers = [
     "Intended Audience :: Developers",
     "Framework :: Django",
     "Framework :: Django :: 5.0",
+    "Framework :: Django :: 5.1",
+    "Framework :: Django :: 5.2",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -61,6 +63,7 @@ exclude = ["tests*"]
 DJANGO_SETTINGS_MODULE = "tests.settings"
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "--nomigrations"
 
 [tool.mypy]
 python_version = "3.10"
@@ -74,3 +77,6 @@ django_settings_module = "tests.settings"
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.lint.per-file-ignores]
+"**/migrations/*.py" = ["RUF012"]

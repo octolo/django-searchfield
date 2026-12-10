@@ -39,11 +39,11 @@ jobs:
 
       - name: Run tests
         run: |
-          if find tests -name 'test*.py' -print -quit | grep -q .; then
-            python -m pytest
-          else
-            echo "::warning::No automated tests are currently present; the Django system check is not a test suite."
+          if ! find tests -name 'test*.py' -print -quit | grep -q .; then
+            echo "::error::Expected automated tests are absent."
+            exit 1
           fi
+          python -m pytest
 
   quality:
     name: Lint and security
@@ -101,7 +101,6 @@ jobs:
   install-wheels:
     name: Install built wheels in a clean environment
     needs: build
-    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       contents: read

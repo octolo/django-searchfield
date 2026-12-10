@@ -34,9 +34,10 @@ When working with SearchField:
 - [ ] Field is not unique by default (`unique=False`); pass unique=True if needed
 - [ ] Field is optional (`blank=True`, `null=True`)
 - [ ] Field is always read-only (`editable=False`)
-- [ ] Values are generated in `pre_save()`
+- [ ] Values are generated in `pre_save()` when the write includes the field
 - [ ] Duplicates from source fields are removed before concatenation
-- [ ] Source fields are properly formatted (dates, numbers, etc.)
+- [ ] Booleans format as `1` and `0`
+- [ ] Related edits and `QuerySet.update()` do not silently rebuild stored text
 
 ### Decorator Implementation Checklist
 

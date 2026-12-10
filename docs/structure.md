@@ -1,52 +1,39 @@
 ## Project Structure
 
-Django SearchField follows a standard Python package structure with source code in `src/`.
-
-### General Structure
-
 ```
 django-searchfield/
 ├── src/
-│   └── searchfield/          # Main package directory
-│       ├── __init__.py      # Package exports (SearchField, add_searchfield)
-│       ├── fields.py        # SearchField class
-│       └── decorators.py    # add_searchfield decorator
-├── tests/                   # Test suite
-│   ├── settings.py          # Django test settings
-│   └── app/                 # Test application
-│       ├── models.py        # Test models
-│       └── ...
-├── docs/                    # Documentation
-│   └── ...
-├── manage.py                # Django management script
-├── service.py               # Main service entry point (qualitybase)
-├── pyproject.toml           # Project configuration
-└── README.md                # Project README
+│   └── searchfield/
+│       ├── __init__.py       # Public exports
+│       ├── fields.py         # SearchField, lookups registration
+│       ├── normalize.py      # Normalization
+│       ├── paths.py          # Dotted path resolution
+│       ├── lookups.py        # word_prefix and substring
+│       ├── rebuild.py        # Explicit stale checks and batch rebuild
+│       ├── apps.py           # AppConfig for the management command
+│       ├── management/commands/searchfield_rebuild.py
+│       ├── decorators.py     # add_searchfield
+│       └── errors.py         # Config, value, and path errors
+├── tests/
+│   ├── settings.py
+│   ├── processors.py         # Importable processors used by migration tests
+│   └── app/
+│       └── models.py
+├── docs/
+├── manage.py
+├── pyproject.toml
+└── README.md
 ```
 
-### Module Organization Principles
+### Public API
 
-- **Single Responsibility**: Each module has a clear, single purpose
-- **Separation of Concerns**: Keep different concerns in separate modules
-- **Clear Exports**: Use `__init__.py` to define public API
-- **Logical Grouping**: Organize related functionality together
-- **Source Layout**: All source code in `src/` directory
+Exported from `searchfield`:
 
-### Field Organization
+- `SearchField`, `add_searchfield`
+- `normalize_search_text`, `search_tokens`, `category_boundaries`
+- `get_value_by_path`
+- `rebuild_search_fields`, `is_search_stale`, `iter_stale_search_rows`
+- `search_q`
+- Policy constants and the `SearchFieldError` hierarchy
 
-The `fields.py` module provides:
-
-- **`SearchField`**: Main field class that combines multiple source fields into a concatenated value
-
-### Decorator Organization
-
-The `decorators.py` module provides:
-
-- **`add_searchfield`**: Decorator to automatically add SearchField instances to Django models
-
-### Package Exports
-
-The public API is defined in `src/searchfield/__init__.py`:
-
-- **Fields**: `SearchField`
-- **Decorators**: `add_searchfield`
+The field policy lives in `normalize.py`.

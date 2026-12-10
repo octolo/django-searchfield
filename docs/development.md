@@ -41,10 +41,10 @@
 
 ### Field Development
 
-- **Field properties**: SearchField is read-only; unique=False by default (homonyms allowed)
-- **Value generation**: Values are generated in `pre_save()` method
-- **Duplicate removal**: Duplicate values from source fields are removed before concatenation
-- **Type formatting**: Source fields are properly formatted (dates, numbers, booleans)
+- **Field properties**: SearchField is a read-only `TextField`; unique=False by default (homonyms allowed)
+- **Value generation**: Values are generated in `pre_save()` when that write includes the field. Related saves, `QuerySet.update()`, partial `update_fields`, and `bulk_update()` do not recompute it. Use `rebuild_search_fields()` or `manage.py searchfield_rebuild` for those rows.
+- **Duplicate removal**: Duplicate rendered source fragments are removed before concatenation
+- **Type formatting**: Booleans format as `1` and `0`. Dates use `YYYYMMDD`.
 
 ### Decorator Development
 

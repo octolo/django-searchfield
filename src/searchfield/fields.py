@@ -1,126 +1,177 @@
+"""SearchField stores a normalized composite of source paths."""
+
 from __future__ import annotations
 
-import re
-import unicodedata
-from datetime import date, datetime
+from collections.abc import Sequence
 from typing import Any
 
 from django.db import models
 
+from .lookups import SubstringLookup, WordPrefixLookup
+from .normalize import (
+    BOUNDARY_UNICODE,
+    DEFAULT_BOUNDARY_CATEGORIES,
+    DEFAULT_SEPARATOR,
+    BoundaryProcessor,
+    SearchOptions,
+    build_options,
+    render_source_value,
+    tokens_from_text,
+)
+from .paths import get_value_by_path
 
-def get_value_by_path(obj: Any, path: str, default: Any = None) -> Any:
-    """
-    Resolve a dotted path on an object.
-    Supports: object attributes (contact.lastname), dict/JSON keys (data.firstname), list indices (items.0).
-    """
-    if not path:
-        return default
-    current = obj
-    for key in path.split("."):
-        if current is None:
-            return default
-        try:
-            if isinstance(current, dict):
-                current = current.get(key)
-            elif hasattr(current, key):
-                current = getattr(current, key)
-            elif key.isdigit():
-                idx = int(key)
-                current = current[idx] if idx < len(current) else None
-            else:
-                return default
-        except (KeyError, AttributeError, TypeError, IndexError):
-            return default
-    return current
-
-
-def make_searchable(
-    input_str: str,
-    replace_chars: list[str] | None = None,
-) -> str:
-    """
-    Normalize string for search: replace separators with space, NFKD, remove combining chars, lowercase.
-    """
-    if input_str is None:
-        return ""
-    s = str(input_str)
-    for char in replace_chars or ["_", ";", ","]:
-        s = s.replace(char, " ")
-    s = re.sub(r" +", " ", s)
-    nfkd = unicodedata.normalize("NFKD", s)
-    s = "".join(c for c in nfkd if not unicodedata.combining(c))
-    return s.lower()
+__all__ = ["SearchField", "get_value_by_path"]
 
 
 class SearchField(models.TextField):
-    """
-    Field that concatenates multiple source paths into a search-indexed string.
-    Uses '_' by default for simple startswith/contains queries.
-    Source paths support dotted notation: 'name', 'contact.lastname', 'contact_data.firstname' (JSON).
-    Not unique by default (allows homonyms); pass unique=True to enforce uniqueness.
+    """Text field that stores normalized tokens from several source paths.
+
+    Stored text and queries use one policy: NFKD, case folding, letters,
+    numbers, and combining marks kept, and other Unicode categories treated
+    as boundaries. The field is a ``TextField``, not a database full-text
+    index. ``pre_save`` refreshes the value during a normal save. Queryset
+    updates, bulk operations, partial saves that omit this field, and edits
+    to related objects do not.
+
+    Word-prefix lookup is ``word_prefix``. Substring lookup is ``substring``.
+    Both normalize the query with these same options. Multiple query tokens
+    are required together and their order does not matter.
+
+    Args:
+        source_fields: Dotted paths. Missing data is skipped.
+        separator: Reserved boundary inserted between tokens.
+        replace_chars: Extra boundary characters for ``extend`` or ``replace``.
+        boundary_mode: ``unicode``, ``extend``, or ``replace``.
+        boundary_categories: Category prefixes used by the default processor.
+        boundary_processor: Importable ``(text: str) -> list[str]`` function.
+        accent_insensitive: Remove combining marks when true. This also
+            removes marks that are required by some writing systems.
     """
 
     def __init__(
         self,
-        source_fields: list[str],
-        separator: str = "_",
-        replace_chars: list[str] | None = None,
+        source_fields: Sequence[str],
+        separator: str = DEFAULT_SEPARATOR,
+        replace_chars: Sequence[str] | None = None,
         *args: Any,
+        boundary_mode: str | None = None,
+        boundary_categories: Sequence[str] | None = None,
+        boundary_processor: BoundaryProcessor | str | None = None,
+        accent_insensitive: bool = False,
         **kwargs: Any,
     ) -> None:
-        self.source_fields = source_fields
-        self.separator = separator
-        self.replace_chars = replace_chars or ["_", ";", ","]
-        kwargs.setdefault("editable", False)
+        self._options = build_options(
+            source_fields=source_fields,
+            separator=separator,
+            replace_chars=replace_chars,
+            boundary_mode=boundary_mode,
+            boundary_categories=boundary_categories,
+            boundary_processor=boundary_processor,
+            accent_insensitive=accent_insensitive,
+        )
+        self._publish_options()
+        kwargs["editable"] = False
         kwargs.setdefault("blank", True)
         kwargs.setdefault("null", True)
         kwargs.setdefault("db_index", True)
-        kwargs.setdefault("unique", False)  # Allow homonyms by default
+        kwargs.setdefault("unique", False)
         super().__init__(*args, **kwargs)
 
-    def pre_save(self, model_instance: Any, add: bool) -> str | None:
-        values = self._collect_values(model_instance)
-        if not values:
-            return None
-        return self.separator.join(values)
+    def _publish_options(self) -> None:
+        options = self._options
+        self.source_fields = list(options.source_fields)
+        self.separator = options.separator
+        self.replace_chars = None if options.replace_chars is None else list(options.replace_chars)
+        self.boundary_mode = options.boundary_mode
+        self.boundary_categories = options.boundary_categories
+        self.accent_insensitive = options.accent_insensitive
+        self.boundary_processor = options.processor
 
-    def _collect_values(self, model_instance: Any) -> list[str]:
-        """Get and normalize values from source paths, concatenate with separator.
-        Duplicates are removed while preserving source order."""
-        result = []
+    def pre_save(self, model_instance: Any, add: bool) -> str | None:
+        """Compute the stored value and assign it on the instance.
+
+        Args:
+            model_instance: Model being saved.
+            add: True when Django is inserting the row.
+
+        Returns:
+            The stored text, or ``None`` when every source is empty.
+        """
+        value = self.get_search_value(model_instance)
+        setattr(model_instance, self.attname, value)
+        return value
+
+    def get_search_value(self, model_instance: Any) -> str | None:
+        """Return the value that would be stored for ``model_instance``.
+
+        Duplicate rendered source values are removed. Source order is kept.
+        The result is not written to the database.
+
+        Args:
+            model_instance: Object that provides the source paths.
+
+        Returns:
+            Joined source fragments, or ``None`` when there is nothing to store.
+        """
+        parts: list[str] = []
         seen: set[str] = set()
         for path in self.source_fields:
-            value = get_value_by_path(model_instance, path)
-            if value is not None and value != "":
-                formatted = self._format_value(value)
-                if formatted and formatted not in seen:
-                    seen.add(formatted)
-                    result.append(formatted)
-        return result
+            rendered = render_source_value(get_value_by_path(model_instance, path), self._options)
+            if rendered and rendered not in seen:
+                seen.add(rendered)
+                parts.append(rendered)
+        if not parts:
+            return None
+        return self.separator.join(parts)
 
-    def _format_value(self, value: Any) -> str:
-        """Format value for search: lowercase, alphanumeric + separator only."""
-        if isinstance(value, (date, datetime)):
-            s = value.strftime("%Y%m%d")
-        elif isinstance(value, (int, float)):
-            s = str(value)
-        elif isinstance(value, bool):
-            s = "1" if value else "0"
-        else:
-            s = str(value)
-        s = make_searchable(s, replace_chars=self.replace_chars)
-        s = s.replace(" ", self.separator)
-        s = re.sub(r"[^\w" + re.escape(self.separator) + r"]", "", s)
-        s = re.sub(rf"{re.escape(self.separator)}+", self.separator, s)
-        return s.strip(self.separator)
+    def query_tokens(self, value: Any) -> list[str]:
+        """Normalize a lookup value with this field's policy.
 
-    def deconstruct(self):
+        Query text is not passed through source-type formatting. A boolean
+        stored as ``1`` is found by the query ``"1"``, not by the query
+        ``"True"``. Expressions and column references are rejected.
+
+        Args:
+            value: Literal lookup value.
+
+        Returns:
+            Tokens that the lookup must match.
+        """
+        if value is None:
+            return []
+        if hasattr(value, "resolve_expression") and not isinstance(value, str):
+            raise TypeError("Search lookups require a literal value.")
+        if not isinstance(value, str):
+            value = str(value)
+        return tokens_from_text(value, self._options)
+
+    def deconstruct(self) -> tuple[str, str, Sequence[Any], dict[str, Any]]:
+        """Return migration arguments for the non-default options."""
         name, path, args, kwargs = super().deconstruct()
-        kwargs["source_fields"] = self.source_fields
-        if self.separator != "_":
-            kwargs["separator"] = self.separator
-        if self.replace_chars != ["_", ";", ","]:
-            kwargs["replace_chars"] = self.replace_chars
-        if self.unique:
-            kwargs["unique"] = True
+        kwargs.update(_deconstruct_options(self._options))
         return name, path, args, kwargs
+
+
+def _deconstruct_options(options: SearchOptions) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {"source_fields": list(options.source_fields)}
+    if options.separator != DEFAULT_SEPARATOR:
+        kwargs["separator"] = options.separator
+    _deconstruct_policy(kwargs, options)
+    return kwargs
+
+
+def _deconstruct_policy(kwargs: dict[str, Any], options: SearchOptions) -> None:
+    if options.boundary_mode != BOUNDARY_UNICODE:
+        kwargs["boundary_mode"] = options.boundary_mode
+    if options.replace_chars is not None:
+        kwargs["replace_chars"] = list(options.replace_chars)
+    if options.boundary_categories != DEFAULT_BOUNDARY_CATEGORIES:
+        kwargs["boundary_categories"] = options.boundary_categories
+    if options.accent_insensitive:
+        kwargs["accent_insensitive"] = True
+    if options.processor_path is not None:
+        kwargs["boundary_processor"] = options.processor_path
+
+
+SearchField.register_lookup(WordPrefixLookup)
+SearchField.register_lookup(SubstringLookup)

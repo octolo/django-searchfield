@@ -1,34 +1,36 @@
 ## Project Purpose
 
-**Django SearchField** is a Django library that provides a field type for automatically generating concatenated values by combining multiple model fields for full-text search.
+**Django SearchField** stores a normalized composite of model values for ordinary ORM lookups.
 
-### Core Functionality
+### Core functionality
 
-The library enables you to:
-
-1. **Create concatenated values** by combining multiple fields:
-   - Automatically generate values from source fields (e.g., `name`, `id`, `date`)
-   - Format values appropriately (dates as `YYYYMMDD`, numbers as strings, etc.)
-   - Remove duplicate values before concatenation
+1. **Normalize source values** from dotted paths:
+   - Format supported scalars, then split them into tokens.
+   - Text uses NFKD, case folding, and Unicode categories.
+   - Skip empty sources and drop duplicate rendered fragments.
 
 2. **SearchField**:
-   - Automatically generates values before saving
-   - Read-only (cannot be edited)
-   - Not unique by default (allows homonyms)
+   - A `TextField` recomputed in `pre_save` when that write includes the field.
+   - Read-only (`editable=False`).
+   - Not unique by default.
 
-3. **Decorator support**:
-   - Use `@add_searchfield()` decorator to automatically add multiple SearchField fields
-   - Define multiple fields at once with different source field combinations
+3. **Lookups**:
+   - `word_prefix` matches the start of a token, including the first token.
+   - `substring` matches inside a token.
+   - Neither lookup is a database full-text engine.
+
+4. **Decorator**:
+   - `@add_searchfield()` adds fields that use the default unicode policy.
 
 ### Architecture
 
-The library provides:
+- **`SearchField`**: normalized composite text.
+- **`add_searchfield`**: adds default `SearchField` attributes.
+- **`rebuild_search_fields`**: explicit batch rebuild. Related edits are not detected.
+- **`searchfield_rebuild`**: management command that discovers search fields and rebuilds them. Requires `searchfield` in `INSTALLED_APPS`.
 
-- **`SearchField`**: A Django CharField that combines multiple source fields into a search-indexed string
-- **`add_searchfield`**: A decorator to automatically add SearchField instances to models
+### Use cases
 
-### Use Cases
-
-- Concatenate multiple fields for search (startswith/icontains)
-- Allow homonyms by default (no unique constraint)
-- Create composite search strings for contacts, names, products, etc.
+- Store a predictable composite for `word_prefix` and `substring` queries.
+- Allow homonyms by default.
+- Rebuild stored text when the normalization policy or related source data changes.
